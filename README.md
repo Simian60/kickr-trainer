@@ -1,0 +1,92 @@
+# KICKR Trainer
+
+Adaptive indoor training for a Wahoo KICKR (Core) with a Bluetooth heart-rate
+strap (Polar H10 etc.) on Linux. It keeps your heart rate inside a target zone
+(default 140–160 bpm, never above 170) and learns from each 45-minute session
+to plan the next one.
+
+## Install (Debian/Ubuntu)
+
+    ./install.sh
+
+Then run `kickr-trainer` from a terminal on the machine's own desktop, or pick
+"KICKR Trainer" in the app menu. If you start it over SSH, set the display
+first: `DISPLAY=:0 kickr-trainer` (or `WAYLAND_DISPLAY=wayland-0`).
+
+Try it without hardware: `kickr-trainer --sim --speed 10`.
+
+## First use
+
+1. **Devices…**: put the strap on (it only advertises when worn), spin the
+   pedals to wake the KICKR, then press *Scan*, pick both and press *Save & reconnect*.
+   The status bar shows `trainer: connected (ftms)` or `(wahoo)`.
+2. **Settings…**: enter your weight, bike weight and any changes to the limits.
+3. **Step test** (loaded automatically the first time): 5 min at 75 W / 80 rpm,
+   then 2-minute steps up to 200 W / 90 rpm over 40 minutes. The trainer is in
+   ERG mode (it holds the power whatever gear you're in). The test ends at 170
+   bpm, at the end, or when you press **Esc** to give up. Giving up early is fine.
+4. After that, **Adaptive session** plans a fresh 45-minute mix of flats,
+   gentle climbs, climbs and descents each time.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| Space | start / pause / resume |
+| Esc | finish (or give up the step test) |
+| + / − | make the slope 0.5% harder / easier for the rest of the session |
+| F11 | full screen |
+| Ctrl+Q | quit (an active session is saved) |
+
+## How it learns
+
+* **Heart-rate model**, fitted to every session at 1 Hz:
+  `HR = a + b·power + c·minutes` (c = cardiac drift), with a first-order lag.
+  The step test sets it up; each later session refines it (50/50 blend).
+* **How hard you push on slopes**: in simulation mode the trainer sets
+  resistance and you choose gear/cadence, so the app learns
+  `power ≈ flat_power + W_per_% × slope` from your rides.
+* **Gearing**: if your cadence falls below 65 on a climb for a sustained
+  period, the steepest planned slope is reduced; if you cope, it rises 1% a session.
+* **Planning**: target HR per segment type (flat ≈ 146, gentle ≈ 151,
+  climb ≈ 157, descent ≈ 138) → power from the HR model → slope from your
+  slope response. It then simulates the predicted HR (dotted line on the
+  chart) and adjusts slopes so the peaks stay in the zone. Climbs get longer
+  as sessions accumulate. As you get fitter, the same heart rate needs more
+  power, so the slopes get steeper.
+* **Live governor** (safety net): predicts HR 15 s ahead. Above 160 it eases
+  the slope. At 167 (or a predicted 170) it switches the trainer to an easy
+  ERG spin until HR is back below 158. In adaptive sessions it adds a little
+  slope if you're well below 140.
+
+Data: `~/.local/share/kickr-trainer/` (`profile.json`, `sessions/*.csv|json`).
+Settings: `~/.config/kickr-trainer/settings.json`.
+Delete `profile.json` to start learning from scratch.
+
+## GPX courses
+
+*Open GPX…* or *GPX from URL…* load any GPX track or route that has elevation
+data. Export one from RideWithGPS, Komoot or Strava (they need an account),
+or download one from a sportive/event page. Slopes are smoothed and clamped to
++15/−10 %, and *Settings → GPX course grade scale* softens them (0.5 = half).
+The heart-rate governor still applies.
+
+## Trainer protocol notes
+
+* **FTMS** (standard Fitness Machine Service) is used when the KICKR exposes
+  it. Update the KICKR firmware in the Wahoo app first.
+* FTMS simulation has no weight field. The KICKR Core takes weight from its
+  User Data Service instead, and the app writes your rider + bike weight there
+  when it connects (only if it has changed). If climbs feel too heavy, the
+  trainer may already be allowing for a bike, so try bike weight 0.
+* Cadence: taken from the trainer if it reports it, otherwise add a BLE
+  cadence sensor (CSC) as the optional third device.
+
+## Tests
+
+    .venv/bin/python -m pytest -q tests
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). Not affiliated with Wahoo or Polar. The Wahoo
+legacy control protocol support is based on community reverse engineering.

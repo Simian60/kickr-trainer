@@ -1,0 +1,20 @@
+[project]
+name = "kickr-trainer"
+version = "0.1.0"
+license = "MIT"
+description = "Adaptive heart-rate-controlled indoor training for Wahoo KICKR trainers and BLE heart-rate straps"
+requires-python = ">=3.10"
+dependencies = ["bleak>=0.22", "PySide6>=6.6", "pyqtgraph>=0.13", "numpy>=1.24"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+kickr-trainer = "kickr_trainer.ui:main"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["kickr_trainer"]
