@@ -104,3 +104,144 @@ def test_governor_protects_hr_limit():
     hrs = np.array([x["hr"] for x in eng.samples if x["hr"]])
     print("unfit rider: max", hrs.max(), "overrides", eng.summary()["hr_overrides"])
     assert hrs.max() < s.hr_max
+
+
+# --------------------------------------------------------------------------
+# Trainers that can't do slopes (ERG only) or can't be controlled (manual)
+# --------------------------------------------------------------------------
+
+def test_resolve_control():
+    from kickr_trainer.devices import resolve_control
+    assert resolve_control("auto", None) == "sim"
+    assert resolve_control("auto", "erg") == "erg"
+    assert resolve_control("slope", "erg") == "erg"          # can't do more than the trainer
+    assert resolve_control("erg", "sim") == "erg"
+    assert resolve_control("manual", "sim") == "manual"
+    assert resolve_control("erg", "manual") == "manual"
+    machine, target = P.parse_ftms_features(struct.pack("<II", 0x4003, 0x600C))  # KICKR Core
+    assert target & P.FTMS_TARGET_SIMULATION and target & P.FTMS_TARGET_POWER
+
+
+def _profiled(s):
+    prof = RiderProfile()
+    hub = SimHub(s, seed=1)
+    eng = SessionEngine(hub, s, step_test(s))
+    _run(eng, hub)
+    analyse_step_test(prof, eng.samples, s, eng.finish_reason)
+    return prof
+
+
+def test_erg_and_manual_rides():
+    s = Settings()
+    for cap in ("erg", "manual"):
+        prof = _profiled(s)
+        wpg = prof.watts_per_grade
+        hub = SimHub(s, seed=7)
+        hub.capability = cap
+        hub.start()
+        course = plan_session(prof, s, seed=2)
+        eng = SessionEngine(hub, s, course, recovery_watts=prof.flat_power * 0.5, profile=prof)
+        cues = 0
+        eng.start()
+        while eng.state == eng.RUNNING:
+            hub.tick(1.0)
+            eng.tick(1.0)
+            cues += eng.resistance_cue is not None
+        assert eng.finish_reason == "completed"
+        assert {x["ctrl"] for x in eng.samples} == {cap}
+        assert hub.mode == "erg"                  # never sent a slope
+        summ = eng.summary()
+        print(cap, "max_hr", summ["max_hr"], "on target", summ["on_target_pct"], "cues", cues)
+        assert summ["max_hr"] < s.hr_max
+        assert summ["on_target_pct"] > 60
+        if cap == "manual":
+            assert cues > 0                       # the rider gets told to adjust
+        analyse_ride(prof, eng.samples, course, s)
+        assert prof.watts_per_grade == wpg        # dictated power teaches nothing about slopes
+
+
+def test_unfit_rider_erg_and_manual():
+    s = Settings()
+    for cap in ("erg", "manual"):
+        hub = SimHub(s, seed=3)
+        hub.hr_a = 80.0
+        hub.capability = cap
+        hub.start()
+        eng = SessionEngine(hub, s, plan_session(RiderProfile(), s, seed=5))
+        _run(eng, hub)
+        hrs = [x["hr"] for x in eng.samples if x["hr"]]
+        print(cap, "unfit max", max(hrs))
+        assert max(hrs) < s.hr_max
+
+
+class _FakeServices:
+    def __init__(self, uuids):
+        self.uuids = set(uuids)
+
+    def get_characteristic(self, u):
+        return u if u in self.uuids else None
+
+
+class _FakeClient:
+    """Pretends to be an FTMS trainer that refuses simulation parameters."""
+
+    def __init__(self, uuids, target_features=0, refuse_sim=False):
+        self.services = _FakeServices(uuids)
+        self.is_connected = True
+        self.notify = {}
+        self.target_features = target_features
+        self.refuse_sim = refuse_sim
+        self.writes = []
+
+    async def start_notify(self, u, cb):
+        self.notify[u] = cb
+
+    async def read_gatt_char(self, u):
+        if u == P.FTMS_FEATURE:
+            return struct.pack("<II", 0x4003, self.target_features)
+        if u == P.UDS_WEIGHT:
+            return P.encode_weight(89.0)
+        raise KeyError(u)
+
+    async def write_gatt_char(self, u, data, response=True):
+        self.writes.append((u, bytes(data)))
+        if u == P.FTMS_CONTROL_POINT:
+            ok = not (self.refuse_sim and data[0] == 0x11)
+            self.notify[u](None, bytes([0x80, data[0], 0x01 if ok else 0x02]))
+
+
+def _connect(client):
+    import asyncio
+    from kickr_trainer.devices import BleHub, TrainerConnection
+    s = Settings()
+    hub = BleHub(s)
+
+    async def go():
+        hub._resend = asyncio.Event()
+        t = TrainerConnection(hub, "00:00")
+        t.client = client
+        await t.setup()
+        await t.send(("sim", 3.0))
+        return t
+    return hub, asyncio.run(go())
+
+
+def test_trainer_capability_detection():
+    ftms = [P.FTMS_CONTROL_POINT, P.FTMS_INDOOR_BIKE_DATA, P.FTMS_FEATURE]
+    # KICKR-like: slopes supported
+    hub, _ = _connect(_FakeClient(ftms, 0x600C))
+    assert hub.control_mode() == "sim"
+    # advertises slopes but refuses them at run time -> falls back to ERG
+    hub, _ = _connect(_FakeClient(ftms, 0x600C, refuse_sim=True))
+    assert hub.control_mode() == "erg"
+    # feature bits say power only
+    hub, _ = _connect(_FakeClient(ftms, 0x0008))
+    assert hub.control_mode() == "erg"
+    # power meter / spin bike with no control point: manual, nothing written
+    c = _FakeClient([P.CPS_MEASUREMENT])
+    hub, _ = _connect(c)
+    assert hub.control_mode() == "manual" and c.writes == []
+    # read-only FTMS bike (Indoor Bike Data, no control point)
+    c = _FakeClient([P.FTMS_INDOOR_BIKE_DATA])
+    hub, _ = _connect(c)
+    assert hub.control_mode() == "manual" and c.writes == []

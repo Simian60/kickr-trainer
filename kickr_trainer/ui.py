@@ -753,7 +753,8 @@ class MainWindow(QMainWindow):
         for f in fields(Settings):
             setattr(self.s, f.name, getattr(dlg.s, f.name))
         self.s.save()
-        if (old.use_simulator, old.control_protocol) != (self.s.use_simulator, self.s.control_protocol):
+        if ((old.use_simulator, old.control_protocol, old.resistance_control)
+                != (self.s.use_simulator, self.s.control_protocol, self.s.resistance_control)):
             self._restart_hub()
         if self.engine and self.engine.state == SessionEngine.IDLE:
             self.history_chart.reset(self.engine.course)
@@ -878,7 +879,7 @@ class MainWindow(QMainWindow):
             sub = "no target yet: do the step test"
         else:
             aside = f"/{tw:.0f}"
-            parts = ["ERG"] if v.get("erg") is not None else []
+            parts = ["ERG"] if v.get("erg") is not None and v.get("ctrl") != "manual" else []
             if avg3 is not None and running:
                 diff = avg3 - tw
                 ok = abs(diff) <= 0.10 * max(tw, 1)
@@ -905,7 +906,10 @@ class MainWindow(QMainWindow):
         nxt = v["next"]
         # slope
         if e.is_test:
-            self.t_slope.set("ERG", "trainer holds the target power", AMBER)
+            if v["ctrl"] == "manual":
+                self.t_slope.set("SET", "set resistance to the target power", AMBER)
+            else:
+                self.t_slope.set("ERG", "trainer holds the target power", AMBER)
         else:
             g = v["grade"] if running or e.state != SessionEngine.IDLE else seg.grade
             extra = []
@@ -917,6 +921,10 @@ class MainWindow(QMainWindow):
                 extra.append(f"boosted {v['gov_adj']:+.1f}%")
             if v["manual"]:
                 extra.append(f"manual {v['manual']:+.1f}%")
+            if v["ctrl"] == "erg":
+                extra.append("trainer in ERG")
+            elif v["ctrl"] == "manual":
+                extra.append("virtual")
             label = seg.label or ""
             self.t_slope.set(f"{g:+.1f}", " · ".join([label] + extra), grade_color(g))
 
@@ -954,10 +962,17 @@ class MainWindow(QMainWindow):
             b, col = f"Finished: {e.finish_reason}", DIM
         elif v["override"]:
             b, col = f"HEART RATE LIMIT: easy spin until HR is below {s.hr_high - 2}", RED
+            if v["ctrl"] == "manual":
+                b += " · turn the resistance right down"
         elif v["auto_paused"]:
             b, col = "Auto-paused: start pedalling to continue", AMBER
         elif v["cadence_msg"] and cs == "alert":
             b, col = v["cadence_msg"], RED
+        elif v["cue"]:
+            way, diff = v["cue"]
+            b = (f"Turn the resistance {way.upper()}: {abs(diff):.0f} W "
+                 f"{'below' if way == 'up' else 'above'} target")
+            col = AMBER
         else:
             b = f"{e.course.name} · {seg.label}"
             if e.is_test:

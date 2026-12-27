@@ -128,6 +128,8 @@ class SessionEngine:
         self._on_target_s = 0.0     # ... of which within +/-10 % of it
         self._seg_idx = -1
         self._seg_t = 0.0
+        self.ctrl = hub.control_mode()   # "sim" | "erg" | "manual"
+        self.p_smooth: float | None = None
 
     # -- controls ---------------------------------------------------------
     def start(self):
@@ -176,6 +178,11 @@ class SessionEngine:
         idx, _ = self.course.locate(self.pos)
         seg = self.course.segments[idx]
         phase = self._phase(seg)
+        self.ctrl = self.hub.control_mode()
+        if idx != self._seg_idx:
+            self._seg_idx, self._seg_t = idx, 0.0
+        self._seg_t += dt
+        self.p_smooth = p if self.p_smooth is None else self.p_smooth + (p - self.p_smooth) * min(1.0, dt / 4.0)
 
         if hr is not None:
             self.max_hr = max(self.max_hr, hr)
@@ -196,15 +203,18 @@ class SessionEngine:
                 self.hub.set_erg(self.recovery_watts)
                 self.grade_cmd = min(seg.grade, 0.0)
             else:
-                self.erg_cmd = None
                 g = seg.grade + self.gov.adj + self.manual
                 self.grade_cmd = max(self.s.min_grade, min(self.s.max_grade, g))
-                self.hub.set_grade(self.grade_cmd)
+                if self.ctrl == "sim":
+                    self.erg_cmd = None
+                    self.hub.set_grade(self.grade_cmd)
+                else:
+                    # trainer can't simulate slopes (or the rider sets the resistance):
+                    # ask for the power the slope would call for instead
+                    self.erg_cmd = self.power_for_slope(seg)
+                    self.hub.set_erg(self.erg_cmd)
             grade_for_bike = seg.grade
 
-        if idx != self._seg_idx:
-            self._seg_idx, self._seg_t = idx, 0.0
-        self._seg_t += dt
         self.target_w = self.target_power(seg)
         if self.target_w and self._seg_t > 20 and not self.gov.override:
             self._target_s += dt
@@ -242,6 +252,27 @@ class SessionEngine:
             return None
         return max(0.0, base + (self.gov.adj + self.manual) * wpg)
 
+    def power_for_slope(self, seg) -> float:
+        """ERG / manual stand-in for a slope: the session's target power, or if
+        there is no profile yet, a rough guess from the default watts per %."""
+        tw = self.target_power(seg)
+        if tw is not None:
+            return tw
+        wpg = self.s.total_mass_kg * 9.81 * 2.5 / 100
+        return max(self.recovery_watts * 0.8, self.recovery_watts + wpg * self.grade_cmd)
+
+    @property
+    def resistance_cue(self) -> tuple[str, float] | None:
+        """Manual bikes: ("up" | "down", watts off target), once settled into a segment."""
+        tw = self.target_w
+        if (self.ctrl != "manual" or tw is None or self.p_smooth is None
+                or self.state != self.RUNNING or self._seg_t < 8):
+            return None
+        diff = self.p_smooth - tw
+        if abs(diff) <= max(8.0, 0.08 * tw):
+            return None
+        return ("down" if diff > 0 else "up", diff)
+
     @property
     def on_target_pct(self) -> float | None:
         return 100 * self._on_target_s / self._target_s if self._target_s > 30 else None
@@ -266,14 +297,14 @@ class SessionEngine:
             grade_cmd=None if self.is_test else round(self.grade_cmd, 2),
             target_w=None if self.target_w is None else round(self.target_w),
             erg=self.erg_cmd, gov_adj=round(self.gov.adj, 2),
-            override=int(self.gov.override), manual=self.manual,
+            override=int(self.gov.override), manual=self.manual, ctrl=self.ctrl,
             speed=round(self.bike.v, 2), distance=round(self.bike.distance, 1)))
 
     def _finish(self, reason: str):
         self.state = self.FINISHED
         self.finish_reason = reason
         # leave the trainer easy to pedal
-        if self.is_test:
+        if self.is_test or self.ctrl != "sim":
             self.hub.set_erg(min(self.recovery_watts, self.s.step_start_watts))
         else:
             self.hub.set_grade(0.0)
@@ -311,7 +342,8 @@ class SessionEngine:
             erg=self.erg_cmd, gov_adj=self.gov.adj, override=self.gov.override,
             manual=self.manual, cadence_state=self.cad.state,
             cadence_msg=self.cad.message, state=self.state,
-            auto_paused=self.auto_paused, climbed=self.bike.climbed)
+            auto_paused=self.auto_paused, climbed=self.bike.climbed,
+            ctrl=self.ctrl, cue=self.resistance_cue)
 
     def summary(self) -> dict:
         hrs = [x["hr"] for x in self.samples if x["hr"] is not None]
@@ -324,7 +356,7 @@ class SessionEngine:
             max_hr=max(hrs) if hrs else None,
             avg_power=round(sum(pw) / len(pw), 1) if pw else None,
             max_power=max(pw) if pw else None,
-            kj=round(self.work_j / 1000, 1), kcal=round(self.kcal),
+            kj=round(self.work_j / 1000, 1), kcal=round(self.kcal), control=self.ctrl,
             cadence_alerts=self.cad.alerts,
             on_target_pct=None if self.on_target_pct is None else round(self.on_target_pct, 1),
             hr_overrides=sum(1 for a, b in zip(self.samples, self.samples[1:])

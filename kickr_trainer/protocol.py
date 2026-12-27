@@ -255,6 +255,17 @@ def ftms_set_simulation(grade_pct: float, wind_mps: float = 0.0,
     )
 
 
+# Fitness Machine Feature (0x2ACC), second uint32: target setting features
+FTMS_TARGET_POWER = 1 << 3
+FTMS_TARGET_SIMULATION = 1 << 13
+
+
+def parse_ftms_features(data: bytes) -> tuple[int, int]:
+    """Returns (machine features, target setting features)."""
+    data = bytes(data) + bytes(8)
+    return struct.unpack_from("<II", data, 0)
+
+
 def parse_ftms_response(data: bytes) -> tuple[int, int] | None:
     """Returns (request op code, result code) for a control point response."""
     if len(data) >= 3 and data[0] == FTMS_OP_RESPONSE:

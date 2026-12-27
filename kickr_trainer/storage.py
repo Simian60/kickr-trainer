@@ -9,7 +9,7 @@ from pathlib import Path
 from .config import data_dir
 
 FIELDS = ["t", "hr", "power", "cadence", "speed", "distance", "seg", "phase",
-          "grade_plan", "grade_cmd", "target_w", "erg", "gov_adj", "override", "manual"]
+          "grade_plan", "grade_cmd", "target_w", "erg", "gov_adj", "override", "manual", "ctrl"]
 
 
 def sessions_dir() -> Path:

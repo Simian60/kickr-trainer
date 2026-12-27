@@ -4,6 +4,8 @@ The rest of the app only talks to a DeviceHub:
     hub.telemetry.snapshot()  -> latest hr / power / cadence (None if stale)
     hub.set_erg(watts)        -> ERG mode (trainer holds power)
     hub.set_grade(percent)    -> simulation mode (trainer simulates a slope)
+    hub.control_mode()        -> "sim" (slope), "erg" (power only) or "manual"
+                                 (no control: the rider sets the resistance)
     hub.tick(dt)              -> advance the simulator (no-op for real devices)
 """
 from __future__ import annotations
@@ -36,6 +38,7 @@ class Telemetry:
         self.status = {"hr": "not configured", "trainer": "not configured",
                        "cadence": "not configured"}
         self.control = "-"
+        self.capability: str | None = None   # what the trainer can do; None = not known yet
         self.messages: collections.deque[str] = collections.deque(maxlen=50)
 
     def update(self, now: float | None = None, **values) -> None:
@@ -92,6 +95,22 @@ class DeviceHub:
     def snapshot(self) -> dict:
         return self.telemetry.snapshot()
 
+    def control_mode(self) -> str:
+        """The user's choice, limited to what the trainer can do (sim > erg > manual)."""
+        return resolve_control(self.settings.resistance_control, self.telemetry.capability)
+
+
+CONTROL_ORDER = ("manual", "erg", "sim")
+
+
+def resolve_control(pref: str, capability: str | None) -> str:
+    want = {"slope": "sim", "erg": "erg", "manual": "manual"}.get(pref)
+    if capability is None:
+        return want or "sim"
+    if want is None:
+        return capability
+    return want if CONTROL_ORDER.index(want) <= CONTROL_ORDER.index(capability) else capability
+
 
 # --------------------------------------------------------------------------
 # Simulator
@@ -121,6 +140,7 @@ class SimHub(DeviceHub):
         self.cadence = 0.0
         self._excursion = 0.0
         self.pedalling = True
+        self.capability = "sim"     # set to "erg" or "manual" to test those paths
 
     def now(self) -> float:
         return self.clock
@@ -128,7 +148,8 @@ class SimHub(DeviceHub):
     def start(self) -> None:
         for d in ("hr", "trainer"):
             self.telemetry.set_status(d, "simulated")
-        self.telemetry.control = "sim"
+        self.telemetry.capability = self.capability
+        self.telemetry.control = f"sim, {self.control_mode()}"
 
     def set_erg(self, watts: float) -> None:
         self.mode, self.erg_watts = "erg", watts
@@ -148,6 +169,10 @@ class SimHub(DeviceHub):
             target_p, cad = 0.0, 0.0
         elif self.mode == "erg":
             target_p = self.erg_watts
+            if self.control_mode() == "manual":
+                # a person turning a knob: slower, and never quite on the number
+                target_p = self.power + (target_p + 6 * math.sin(self.clock / 90)
+                                         - self.power) * min(1.0, dt / 6.0)
             cad = (self.cadence_hint or 85) + r.gauss(0, 2)
         else:
             target_p = max(0.0, self.flat_power + self.watts_per_grade * self.grade)
@@ -293,21 +318,25 @@ class TrainerConnection(_Connection):
 
     def __init__(self, hub, address):
         super().__init__(hub, address)
-        self.mode = None                  # "ftms" | "wahoo"
+        self.mode = None                  # "ftms" | "wahoo" | None (no control point)
         self._cp_future: asyncio.Future | None = None
         self._crank = P.CrankCadence()
         self._wahoo_sim_ready = False
         self._lock = asyncio.Lock()
         self.ready = asyncio.Event()
         self.has_weight = False
+        self.last_result: int | None = None
 
     async def setup(self):
         self.ready.clear()
         c = self.client
         svcs = c.services
         has_ftms = svcs.get_characteristic(P.FTMS_CONTROL_POINT) is not None
+        has_bike_data = svcs.get_characteristic(P.FTMS_INDOOR_BIKE_DATA) is not None
         has_wahoo = svcs.get_characteristic(P.WAHOO_CONTROL) is not None
         has_cps = svcs.get_characteristic(P.CPS_MEASUREMENT) is not None
+        if not (has_ftms or has_bike_data or has_wahoo or has_cps):
+            raise RuntimeError("device reports neither power nor a trainer control point")
         pref = self.hub.settings.control_protocol
         if pref == "wahoo" and has_wahoo:
             self.mode = "wahoo"
@@ -316,10 +345,28 @@ class TrainerConnection(_Connection):
         elif has_wahoo:
             self.mode = "wahoo"
         else:
-            raise RuntimeError("trainer exposes neither FTMS nor the Wahoo control point")
-        self.tel.control = self.mode
-        self.tel.message(f"trainer control via {self.mode.upper()} "
-                         f"(FTMS={'yes' if has_ftms else 'no'}, Wahoo={'yes' if has_wahoo else 'no'})")
+            self.mode = None
+
+        cap = "manual"
+        if self.mode == "wahoo":
+            cap = "sim"
+        elif self.mode == "ftms":
+            cap = "sim"                   # if the feature bits can't be read, try and see
+            if svcs.get_characteristic(P.FTMS_FEATURE) is not None:
+                try:
+                    _, target = P.parse_ftms_features(await c.read_gatt_char(P.FTMS_FEATURE))
+                    cap = ("sim" if target & P.FTMS_TARGET_SIMULATION else
+                           "erg" if target & P.FTMS_TARGET_POWER else "manual")
+                except Exception as e:                   # noqa: BLE001
+                    self.tel.message(f"could not read FTMS features: {e}")
+        self.tel.capability = cap
+        want = self.hub.control_mode()
+        self.tel.message(
+            f"trainer: control point {self.mode.upper() if self.mode else 'none'}, "
+            f"can do {CAP_TEXT[cap]}, using {CAP_TEXT[want]} "
+            f"(FTMS={'yes' if has_ftms else 'no'}, Wahoo={'yes' if has_wahoo else 'no'}, "
+            f"power={'yes' if has_cps or has_bike_data else 'no'})")
+        self._set_control_text()
 
         self.has_weight = svcs.get_characteristic(P.UDS_WEIGHT) is not None
         if self.mode == "ftms" and self.has_weight:
@@ -327,9 +374,11 @@ class TrainerConnection(_Connection):
 
         if has_cps:
             await c.start_notify(P.CPS_MEASUREMENT, self._on_cps)
-        if has_ftms:
+        if has_bike_data:
             await c.start_notify(P.FTMS_INDOOR_BIKE_DATA, self._on_bike_data)
-        if self.mode == "ftms":
+        if self.mode is None or want == "manual":
+            pass                          # nothing to control: the rider sets the resistance
+        elif self.mode == "ftms":
             await c.start_notify(P.FTMS_CONTROL_POINT, self._on_cp)
             await self._ftms(P.ftms_request_control())
             await self._ftms(P.ftms_start(), required=False)
@@ -339,6 +388,9 @@ class TrainerConnection(_Connection):
             self._wahoo_sim_ready = False
         self.ready.set()
         self.hub._resend.set()            # re-apply the current target after (re)connect
+
+    def _set_control_text(self):
+        self.tel.control = f"{self.mode or 'no control'}, {self.hub.control_mode()}"
 
     async def _sync_weight(self):
         """FTMS simulation has no weight field; the KICKR takes it from the
@@ -382,12 +434,14 @@ class TrainerConnection(_Connection):
         loop = asyncio.get_running_loop()
         self._cp_future = loop.create_future()
         await self.client.write_gatt_char(P.FTMS_CONTROL_POINT, payload, response=True)
+        self.last_result = None
         try:
             op, result = await asyncio.wait_for(self._cp_future, 3.0)
         except asyncio.TimeoutError:
             if required:
                 self.tel.message(f"FTMS: no response to op 0x{payload[0]:02x}")
             return False
+        self.last_result = result
         if result != 0x01:
             msg = P.FTMS_RESULTS.get(result, hex(result))
             self.tel.message(f"FTMS op 0x{op:02x}: {msg}")
@@ -399,6 +453,8 @@ class TrainerConnection(_Connection):
     async def send(self, cmd: tuple) -> None:
         if not self.client or not self.client.is_connected or not self.ready.is_set():
             return
+        if self.mode is None or self.hub.control_mode() == "manual":
+            return
         s = self.hub.settings
         async with self._lock:
             kind, value = cmd
@@ -409,7 +465,13 @@ class TrainerConnection(_Connection):
                     g = value
                     if s.trainer_assumed_mass_kg > 0 and not self.has_weight:
                         g = value * s.total_mass_kg / s.trainer_assumed_mass_kg
-                    await self._ftms(P.ftms_set_simulation(g, 0.0, s.crr, s.cw_kg_m))
+                    ok = await self._ftms(P.ftms_set_simulation(g, 0.0, s.crr, s.cw_kg_m))
+                    if not ok and self.last_result == 0x02:    # op code not supported
+                        # trainer refuses slopes: the session switches to target power
+                        self.tel.capability = "erg"
+                        self._set_control_text()
+                        self.tel.message("trainer refused the slope command: "
+                                         "using target power (ERG) instead")
             else:
                 if kind == "erg":
                     self._wahoo_sim_ready = False
@@ -423,6 +485,9 @@ class TrainerConnection(_Connection):
                         self._wahoo_sim_ready = True
                     await self.client.write_gatt_char(P.WAHOO_CONTROL, P.wahoo_set_grade(value),
                                                       response=True)
+
+
+CAP_TEXT = {"sim": "slope", "erg": "target power (ERG)", "manual": "no control (manual)"}
 
 
 class BleHub(DeviceHub):

@@ -73,6 +73,9 @@ class Settings:
     # Trainer
     control_protocol: str = _f("auto", "Control protocol", "Trainer",
                                choices=["auto", "ftms", "wahoo"])
+    resistance_control: str = _f(
+        "auto", "Resistance control (auto, slope, erg = power only, manual = you set it)",
+        "Trainer", choices=["auto", "slope", "erg", "manual"])
     trainer_assumed_mass_kg: float = _f(
         0.0, "FTMS weight compensation, only if trainer has no weight setting (0 = off)", "Trainer",
         0, 200, 1, "kg")

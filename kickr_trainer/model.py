@@ -184,6 +184,9 @@ def analyse_ride(profile: RiderProfile, samples: list[dict], course: Course,
     adj = _arrays(samples, "gov_adj")
     seg = np.array([x.get("seg", -1) for x in samples])
     phase = np.array([x.get("phase", "") for x in samples])
+    # in ERG or manual mode power was dictated, so it says nothing about how the
+    # rider responds to slope or gearing: those samples only train the HR model
+    sim = np.array([x.get("ctrl", "sim") == "sim" for x in samples])
     valid = ~np.isnan(hr) & (phase == "main")
     summary: dict = {}
     if valid.sum():
@@ -205,6 +208,7 @@ def analyse_ride(profile: RiderProfile, samples: list[dict], course: Course,
         summary["model"] = asdict(m)
 
     # 2) how the rider's power responds to slope (only segments the governor left alone)
+    seg = np.where(sim, seg, -1)
     gx, py = [], []
     for i in sorted(set(seg.tolist())):
         if i < 0:

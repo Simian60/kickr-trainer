@@ -91,6 +91,26 @@ The heart-rate governor still applies.
 * Cadence: taken from the trainer if it reports it, otherwise add a BLE
   cadence sensor (CSC) as the optional third device.
 
+## Other trainers and bikes
+
+The app checks what the trainer can do when it connects (the status bar shows
+it, e.g. `trainer: connected (ftms, sim)`), and *Settings → Trainer →
+Resistance control* can force a lower level:
+
+| Mode | Used for | What happens |
+|---|---|---|
+| **slope** (`sim`) | FTMS trainers with simulation, Wahoo KICKRs | the trainer simulates the planned slope |
+| **erg** | FTMS trainers that only take a target power, or that refuse slopes at run time | each slope is turned into the power you'd ride it at, and the trainer holds that |
+| **manual** | spin bikes and power meters with no control point (Schwinn IC4 / Bowflex C6, Stages or Assioma pedals on a basic trainer, ...) | nothing is sent; the banner tells you to turn the resistance up or down to match the target power |
+
+The heart-rate limit works in every mode: in manual mode it tells you to turn
+the resistance right down. ERG and manual rides still train the heart-rate
+model, but not the slope response or the gearing limit, because the power was
+set by the app rather than by how you rode the hill.
+
+Bikes that only broadcast (Keiser M3i) or use their own protocol (Concept2
+PM5, Peloton, older Tacx/Elite) are not supported.
+
 ## Tests
 
     .venv/bin/python -m pytest -q tests
