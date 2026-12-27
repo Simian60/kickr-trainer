@@ -1085,8 +1085,14 @@ def main(argv=None):
     ap.add_argument("--fullscreen", action="store_true")
     ap.add_argument("--debug", action="store_true")
     args = ap.parse_args(argv)
+    log_kw = {}
+    if sys.stderr is None:
+        # started without a console (Windows shortcut via pythonw): log to a file
+        from .config import data_dir
+        log_kw = dict(filename=str(data_dir() / "kickr-trainer.log"), filemode="w",
+                      encoding="utf-8")
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s", **log_kw)
     if args.speed != 1.0 and not args.sim:
         ap.error("--speed only works with --sim")
 

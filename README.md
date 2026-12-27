@@ -5,7 +5,7 @@ strap (Polar H10 etc.) on Linux. It keeps your heart rate inside a target zone
 (default 140–160 bpm, never above 170) and learns from each 45-minute session
 to plan the next one.
 
-## Install (Debian/Ubuntu)
+## Install (Linux: Debian/Ubuntu)
 
     ./install.sh
 
@@ -14,6 +14,31 @@ Then run `kickr-trainer` from a terminal on the machine's own desktop, or pick
 first: `DISPLAY=:0 kickr-trainer` (or `WAYLAND_DISPLAY=wayland-0`).
 
 Try it without hardware: `kickr-trainer --sim --speed 10`.
+
+## Install (Windows 10/11)
+
+Not yet tested on real Windows hardware: reports welcome.
+
+1. Install Python 3.10 or newer from [python.org](https://www.python.org/downloads/)
+   (tick *Add python.exe to PATH*) or with `winget install Python.Python.3.13`.
+2. Download the project (*Code → Download ZIP* on GitHub, then unzip it, or
+   `git clone`).
+3. Double-click **`install.bat`**. It creates a virtualenv in `.venv`, installs
+   the dependencies, adds *KICKR Trainer* to the Start menu and the desktop,
+   and runs the tests.
+
+Notes:
+
+* Don't pair the strap or trainer in Windows Bluetooth settings: the app finds
+  them itself in *Devices…*. If a device was paired before and won't connect,
+  remove it in Windows settings and scan again.
+* Built-in Bluetooth on some PCs is unreliable; a USB Bluetooth 5 adapter helps.
+* Settings, your learned profile and session files are kept in
+  `%APPDATA%\kickr-trainer`. When started from the shortcut there is no console;
+  the log goes to `%APPDATA%\kickr-trainer\kickr-trainer.log`.
+* Full screen / maximised keeps the screen on and the PC awake (Windows
+  `SetThreadExecutionState`).
+* To update: `git pull` (or download the ZIP again) and run `install.bat` again.
 
 ## First use
 

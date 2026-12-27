@@ -245,3 +245,35 @@ def test_trainer_capability_detection():
     c = _FakeClient([P.FTMS_INDOOR_BIKE_DATA])
     hub, _ = _connect(c)
     assert hub.control_mode() == "manual" and c.writes == []
+
+
+# --------------------------------------------------------------------------
+# Windows specifics (exercised on any OS by faking the platform)
+# --------------------------------------------------------------------------
+
+def test_windows_paths(monkeypatch, tmp_path):
+    from kickr_trainer import config
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    assert config.config_dir() == tmp_path / "Roaming" / "kickr-trainer"
+    assert config.data_dir() == tmp_path / "Roaming" / "kickr-trainer"
+    # XDG overrides still win (the tests and screenshots rely on that)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "x"))
+    assert config.data_dir() == tmp_path / "x" / "kickr-trainer"
+
+
+def test_windows_sleep_inhibit(monkeypatch):
+    from kickr_trainer import inhibit
+    calls = []
+    monkeypatch.setattr(inhibit.SleepInhibitor, "_win_set_state",
+                        staticmethod(lambda f: calls.append(f) or 1))
+    i = inhibit.SleepInhibitor(platform="win32")
+    i.set(True)
+    i.set(True)                                   # no second request
+    assert i.active
+    i.set(False)
+    assert not i.active
+    assert calls == [inhibit.ES_CONTINUOUS | inhibit.ES_SYSTEM_REQUIRED
+                     | inhibit.ES_DISPLAY_REQUIRED, inhibit.ES_CONTINUOUS]

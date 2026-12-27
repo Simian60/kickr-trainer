@@ -1,24 +1,36 @@
-"""User settings, persisted as JSON in ~/.config/kickr-trainer/settings.json."""
+"""User settings, persisted as JSON in settings.json.
+
+Linux: ~/.config/kickr-trainer (settings) and ~/.local/share/kickr-trainer (data).
+Windows: %APPDATA%\\kickr-trainer for both. XDG_CONFIG_HOME / XDG_DATA_HOME
+override the location on any platform.
+"""
 from __future__ import annotations
 
 import json
 import os
+import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "kickr-trainer"
 
 
+def _base(env: str, linux_default: Path) -> Path:
+    if os.environ.get(env):
+        return Path(os.environ[env])
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    return linux_default
+
+
 def config_dir() -> Path:
-    base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    d = base / APP_NAME
+    d = _base("XDG_CONFIG_HOME", Path.home() / ".config") / APP_NAME
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def data_dir() -> Path:
-    base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
-    d = base / APP_NAME
+    d = _base("XDG_DATA_HOME", Path.home() / ".local" / "share") / APP_NAME
     d.mkdir(parents=True, exist_ok=True)
     return d
 
