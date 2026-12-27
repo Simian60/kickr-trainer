@@ -38,6 +38,15 @@ Try it without hardware: `kickr-trainer --sim --speed 10`.
 | F11 | full screen |
 | Ctrl+Q | quit (an active session is saved) |
 
+Each tile shows the live value in large type with the target after it in smaller
+grey type (`179/225` W, `23.5/27.0` km/h). Heart rate and cadence show the
+top and bottom of the allowed range beside the value instead.
+
+While the window is **full screen or maximised** the app asks the desktop
+(through the freedesktop ScreenSaver and PowerManagement D-Bus interfaces) not
+to dim, blank, lock or suspend. KDE Plasma applies this after about 5 seconds.
+The request is dropped when the window is restored or the app quits.
+
 ## How it learns
 
 * **Heart-rate model**, fitted to every session at 1 Hz:

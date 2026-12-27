@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
@@ -25,6 +25,7 @@ from . import storage
 from .config import Settings
 from .course import Course, fetch_url, parse_gpx, step_test
 from .devices import BleHub, DeviceHub, SimHub, scan_in_thread
+from .inhibit import SleepInhibitor
 from .model import RiderProfile, analyse_ride, analyse_step_test, plan_session
 from .session import SessionEngine
 
@@ -40,7 +41,7 @@ QToolBar {{ background: {PANEL}; border: none; spacing: 6px; padding: 4px; }}
 QToolButton {{ padding: 6px 10px; border-radius: 4px; }}
 QToolButton:hover {{ background: #2a313b; }}
 QFrame#tile {{ background: {PANEL}; border-radius: 8px; }}
-QLabel#tileTitle {{ color: {DIM}; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }}
+QLabel#tileTitle {{ color: #b4bcc8; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }}
 QLabel#tileSub {{ color: {DIM}; font-size: 11pt; }}
 QLabel#banner {{ background: {PANEL}; border-radius: 8px; padding: 8px 14px;
                  font-size: 15pt; font-weight: bold; }}
@@ -52,7 +53,25 @@ QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTableWidget {{
 QPushButton {{ background: #2a313b; border: 1px solid #3a4350; border-radius: 4px; padding: 6px 14px; }}
 QPushButton:hover {{ background: #343c48; }}
 QHeaderView::section {{ background: {PANEL}; color: {DIM}; border: none; padding: 4px; }}
+QScrollArea, QScrollArea > QWidget > QWidget {{ background: {BG}; }}
+QGroupBox QLabel, QCheckBox {{ color: {TEXT}; }}
 """
+
+
+def dark_palette() -> QPalette:
+    """Dark palette so widgets the stylesheet doesn't cover (scroll areas, popups,
+    dialog backgrounds) don't fall back to the desktop's light theme."""
+    p = QPalette()
+    c = {QPalette.Window: BG, QPalette.Base: "#232a33", QPalette.AlternateBase: PANEL,
+         QPalette.WindowText: TEXT, QPalette.Text: TEXT, QPalette.ButtonText: TEXT,
+         QPalette.Button: "#2a313b", QPalette.ToolTipBase: PANEL, QPalette.ToolTipText: TEXT,
+         QPalette.Highlight: BLUE, QPalette.HighlightedText: "#ffffff",
+         QPalette.PlaceholderText: DIM, QPalette.BrightText: RED}
+    for role, col in c.items():
+        p.setColor(role, QColor(col))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        p.setColor(QPalette.Disabled, role, QColor(DIM))
+    return p
 
 
 def fmt_time(s: float | None) -> str:
@@ -81,17 +100,25 @@ def grade_color(g: float) -> str:
 # --------------------------------------------------------------------------
 
 class Tile(QFrame):
-    def __init__(self, title: str):
+    """A big live value, optionally followed by a smaller grey target.
+
+    aside: "" for none; "/150" style for a single target (baseline-aligned);
+    a (high, low) tuple shows a range, one above the other, beside the value.
+    """
+    ASIDE = 0.5      # aside text height relative to the value
+
+    def __init__(self, title: str, unit: str = ""):
         super().__init__()
         self.setObjectName("tile")
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 8, 14, 10)
         lay.setSpacing(0)
-        self.title = QLabel(title.upper())
+        self.title = QLabel(title.upper() + (f" ({unit})" if unit else ""))
         self.title.setObjectName("tileTitle")
         self.value = QLabel("--")
         self.value.setAlignment(Qt.AlignCenter)
+        self.value.setTextFormat(Qt.RichText)
         self.value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.sub = QLabel("")
         self.sub.setObjectName("tileSub")
@@ -99,32 +126,48 @@ class Tile(QFrame):
         lay.addWidget(self.title)
         lay.addWidget(self.value, 1)
         lay.addWidget(self.sub)
-        self._text, self._color = None, None
+        self._key = None
+        self._text, self._aside, self._color, self._px = "--", "", TEXT, 40
 
-    def set(self, value: str, sub: str = "", color: str = TEXT):
-        if value != self._text:
-            self._text = value
-            self.value.setText(value)
+    def set(self, value: str, sub: str = "", color: str = TEXT, aside: str | tuple = ""):
+        key = (value, aside, color)
+        if key != self._key:
+            self._key = key
+            self._text, self._aside, self._color = value, aside, color
             self._fit()
-        if color != self._color:
-            self._color = color
-            self._style()
         if self.sub.text() != sub:
             self.sub.setText(sub)
 
     def _fit(self):
-        h = self.value.height()
-        w = self.value.width()
+        h, w = self.value.height(), self.value.width()
         n = max(3, len(self._text or ""))
-        px = int(max(14, min(h * 0.85, w / (n * 0.62))))
-        if px != getattr(self, "_px", None):
-            self._px = px
-            self._style()
+        if isinstance(self._aside, tuple):
+            n += 0.6 + self.ASIDE * max(len(x) for x in self._aside)
+        elif self._aside:
+            n += self.ASIDE * len(self._aside)
+        hmax = h * (0.72 if isinstance(self._aside, tuple) else 0.85)   # range needs 2 lines
+        self._px = int(max(14, min(hmax, w / (n * 0.62))))
+        self._render()
 
-    def _style(self):
-        # font size must go in the stylesheet: the app stylesheet overrides setFont()
-        self.value.setStyleSheet(f"color: {self._color or TEXT}; font-weight: bold; "
-                                 f"font-size: {getattr(self, '_px', 40)}px;")
+    def _render(self):
+        # font sizes must be inline: the app stylesheet overrides setFont()
+        px = self._px
+        small = max(9, int(px * (0.45 if isinstance(self._aside, tuple) else self.ASIDE)))
+        main = (f'<span style="color:{self._color}; font-weight:bold; font-size:{px}px">'
+                f'{self._text}</span>')
+        if isinstance(self._aside, tuple):
+            hi, lo = self._aside
+            cell = f'style="color:{DIM}; font-weight:bold; font-size:{small}px; line-height:100%"'
+            html = (f'<table cellspacing="0" cellpadding="0" align="center"><tr>'
+                    f'<td valign="middle">{main}</td><td width="{int(px * 0.35)}"></td>'
+                    f'<td valign="middle"><div {cell}>{hi}</div><div {cell}>{lo}</div></td>'
+                    f'</tr></table>')
+        elif self._aside:
+            html = (main + f'<span style="color:{DIM}; font-weight:bold; font-size:{small}px">'
+                    f'{self._aside}</span>')
+        else:
+            html = main
+        self.value.setText(html)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -247,7 +290,7 @@ class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Settings")
-        self.resize(560, 720)
+        self.resize(640, 760)
         self.s = settings.copy()
         self.editors = {}
         groups: dict[str, QFormLayout] = {}
@@ -259,7 +302,7 @@ class SettingsDialog(QDialog):
                 continue
             g = md["group"]
             if g not in groups:
-                box = QGroupBox(g)
+                box = QGroupBox(g.replace("&", "&&"))
                 groups[g] = QFormLayout(box)
                 vl.addWidget(box)
             val = getattr(self.s, f.name)
@@ -292,6 +335,9 @@ class SettingsDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(inner)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(inner.sizeHint().width()
+                               + scroll.verticalScrollBar().sizeHint().width() + 4)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
@@ -484,6 +530,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.s = settings
         self.force_sim = force_sim
+        self._inhibitor = SleepInhibitor()
         self.speed = speed
         self.profile = RiderProfile.load()
         self.hub: DeviceHub = self._make_hub()
@@ -550,10 +597,12 @@ class MainWindow(QMainWindow):
 
         grid = QGridLayout()
         grid.setSpacing(8)
-        self.t_hr, self.t_pw, self.t_cad = Tile("Heart rate"), Tile("Power"), Tile("Cadence")
-        self.t_slope, self.t_next = Tile("Slope"), Tile("Next change")
-        self.t_left, self.t_kcal = Tile("Time remaining"), Tile("Calories")
-        self.t_speed = Tile("Speed")
+        self.t_hr = Tile("Heart rate", "BPM")
+        self.t_pw = Tile("Power", "W")
+        self.t_cad = Tile("Cadence", "RPM")
+        self.t_slope, self.t_next = Tile("Slope", "%"), Tile("Next change")
+        self.t_left, self.t_kcal = Tile("Time remaining"), Tile("Calories", "kcal")
+        self.t_speed = Tile("Speed", "km/h")
         for i, t in enumerate((self.t_hr, self.t_pw, self.t_cad)):
             grid.addWidget(t, 0, i * 20, 1, 20)
         for i, t in enumerate((self.t_slope, self.t_next, self.t_speed, self.t_left, self.t_kcal)):
@@ -687,6 +736,11 @@ class MainWindow(QMainWindow):
         if self.engine and not self.engine.is_test:
             self.engine.nudge(d)
 
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == e.Type.WindowStateChange:
+            self._inhibitor.set(bool(self.windowState() & (Qt.WindowFullScreen | Qt.WindowMaximized)))
+
     def toggle_fullscreen(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
@@ -806,11 +860,12 @@ class MainWindow(QMainWindow):
         # heart rate
         if hr is None:
             self.t_hr.set("--", "no signal" if s.hr_device or self.hub.simulated
-                          else "no strap configured: Devices…", DIM)
+                          else "no strap configured: Devices…", DIM,
+                          (str(s.hr_high), str(s.hr_low)))
         else:
             col = (BLUE if hr < s.hr_low else GREEN if hr <= s.hr_high
                    else AMBER if hr < s.hr_max - 3 else RED)
-            self.t_hr.set(f"{hr}", f"zone {s.hr_low}–{s.hr_high} · limit {s.hr_max}", col)
+            self.t_hr.set(f"{hr}", f"limit {s.hr_max}", col, (str(s.hr_high), str(s.hr_low)))
 
         # power (3 s average for readability)
         if pw is not None:
@@ -818,28 +873,32 @@ class MainWindow(QMainWindow):
         avg3 = sum(self._power_avg) / len(self._power_avg) if self._power_avg else None
         tw = v.get("target_w")
         col = TEXT if pw is not None else DIM
+        aside = ""
         if tw is None:
             sub = "no target yet: do the step test"
         else:
-            sub = f"target {tw:.0f} W" + (" (ERG)" if v.get("erg") is not None else "")
+            aside = f"/{tw:.0f}"
+            parts = ["ERG"] if v.get("erg") is not None else []
             if avg3 is not None and running:
                 diff = avg3 - tw
                 ok = abs(diff) <= 0.10 * max(tw, 1)
                 col = GREEN if ok else AMBER
-                sub += "  ✓" if ok else f"  {diff:+.0f}"
+                parts.append("✓" if ok else f"{diff:+.0f} W")
             if v.get("on_target_pct") is not None:
-                sub += f" · on target {v['on_target_pct']:.0f}%"
-        self.t_pw.set("--" if pw is None else f"{avg3:.0f} W", sub, col)
+                parts.append(f"on target {v['on_target_pct']:.0f}%")
+            sub = " · ".join(parts)
+        self.t_pw.set("--" if pw is None else f"{avg3:.0f}", sub, col, aside)
 
         # cadence
         cs = v.get("cadence_state", "none")
         col = {"ok": GREEN, "excursion": AMBER, "alert": RED}.get(cs, TEXT)
-        sub = v.get("cadence_msg") or f"comfortable {s.cadence_low}–{s.cadence_high}"
+        sub = v.get("cadence_msg") or ""
         seg = v.get("seg")
+        aside = (str(s.cadence_high), str(s.cadence_low))
         if e and e.is_test and seg is not None and seg.target_cadence:
-            sub = f"target {seg.target_cadence:.0f} rpm" + (
-                f" · {v['cadence_msg']}" if v.get("cadence_msg") else "")
-        self.t_cad.set("--" if cad is None else f"{cad:.0f}", sub, col if cad is not None else DIM)
+            aside = f"/{seg.target_cadence:.0f}"
+        self.t_cad.set("--" if cad is None else f"{cad:.0f}", sub,
+                       col if cad is not None else DIM, aside)
 
         if not e:
             return
@@ -859,7 +918,7 @@ class MainWindow(QMainWindow):
             if v["manual"]:
                 extra.append(f"manual {v['manual']:+.1f}%")
             label = seg.label or ""
-            self.t_slope.set(f"{g:+.1f}%", " · ".join([label] + extra), grade_color(g))
+            self.t_slope.set(f"{g:+.1f}", " · ".join([label] + extra), grade_color(g))
 
         # next change
         if nxt is None:
@@ -876,14 +935,14 @@ class MainWindow(QMainWindow):
         est = "≈ " if e.course.basis == "distance" else ""
         self.t_left.set(est + fmt_time(v["remaining_s"]),
                         f"elapsed {fmt_time(v['elapsed_s'])} · {v['distance_km']:.1f} km")
-        self.t_kcal.set(f"{v['kcal']:.0f}", f"kcal · {v['kj']:.0f} kJ of work")
+        self.t_kcal.set(f"{v['kcal']:.0f}", f"{v['kj']:.0f} kJ of work")
         tk = v.get("target_kmh")
-        sp_col, sp_sub = TEXT, "km/h"
+        sp_col, sp_aside = TEXT, ""
         if tk is not None:
-            sp_sub = f"km/h · target {tk:.1f}"
+            sp_aside = f"/{tk:.1f}"
             if running and v["elapsed_s"] > 10:
                 sp_col = GREEN if abs(v["speed_kmh"] - tk) <= 0.07 * max(tk, 1) else AMBER
-        self.t_speed.set(f"{v['speed_kmh']:.1f}", sp_sub, sp_col)
+        self.t_speed.set(f"{v['speed_kmh']:.1f}", "", sp_col, sp_aside)
 
         # banner
         st = e.state
@@ -929,6 +988,7 @@ class MainWindow(QMainWindow):
             self.engine.stop("app closed")
             self._on_finished()
         self.hub.stop()
+        self._inhibitor.set(False)
         ev.accept()
 
 
@@ -947,6 +1007,8 @@ def main(argv=None):
 
     app = QApplication(sys.argv if argv is None else ["kickr-trainer", *argv])
     app.setApplicationName("kickr-trainer")
+    app.setStyle("Fusion")
+    app.setPalette(dark_palette())
     app.setStyleSheet(STYLE)
     pg.setConfigOptions(antialias=True, background=BG, foreground=DIM)
     w = MainWindow(Settings.load(), args.sim, args.speed)
