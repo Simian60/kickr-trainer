@@ -34,6 +34,7 @@ Try it without hardware: `kickr-trainer --sim --speed 10`.
 |---|---|
 | Space | start / pause / resume |
 | Esc | finish (or give up the step test) |
+| [ / ] | session 5 min shorter / longer (adaptive session, before you start) |
 | + / − | make the slope 0.5% harder / easier for the rest of the session |
 | F11 | full screen |
 | Ctrl+Q | quit (an active session is saved) |
@@ -74,7 +75,7 @@ Delete `profile.json` to start learning from scratch.
 
 ## GPX courses
 
-*Open GPX…* or *GPX from URL…* load any GPX track or route that has elevation
+*GPX course ▾* → *Open GPX file…* or *GPX from URL…* load any GPX track or route that has elevation
 data. Export one from RideWithGPS, Komoot or Strava (they need an account),
 or download one from a sportive/event page. Slopes are smoothed and clamped to
 +15/−10 %, and *Settings → GPX course grade scale* softens them (0.5 = half).

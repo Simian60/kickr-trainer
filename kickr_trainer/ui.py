@@ -17,9 +17,9 @@ from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QPalette, QShort
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
-    QHeaderView, QInputDialog, QLabel, QMainWindow, QMessageBox, QPlainTextEdit,
+    QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QTableWidget, QTableWidgetItem,
-    QToolBar, QVBoxLayout, QWidget)
+    QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 from . import storage
 from .config import Settings
@@ -38,8 +38,13 @@ STYLE = f"""
 QMainWindow, QDialog {{ background: {BG}; color: {TEXT}; }}
 QWidget {{ color: {TEXT}; font-size: 11pt; }}
 QToolBar {{ background: {PANEL}; border: none; spacing: 6px; padding: 4px; }}
-QToolButton {{ padding: 6px 10px; border-radius: 4px; }}
+QToolButton {{ padding: 6px 8px; border-radius: 4px; }}
+QToolButton#lenBtn {{ padding: 6px 6px; font-weight: bold; }}
 QToolButton:hover {{ background: #2a313b; }}
+QToolButton::menu-indicator {{ image: none; }}
+QMenu {{ background: {PANEL}; border: 1px solid #2f3742; }}
+QMenu::item {{ padding: 6px 18px; }}
+QMenu::item:selected {{ background: #2a313b; }}
 QFrame#tile {{ background: {PANEL}; border-radius: 8px; }}
 QLabel#tileTitle {{ color: #b4bcc8; font-size: 10pt; font-weight: bold; letter-spacing: 1px; }}
 QLabel#tileSub {{ color: {DIM}; font-size: 11pt; }}
@@ -572,9 +577,36 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
             return a
         act("Adaptive session", self.new_adaptive, "Plan the next session from what has been learned")
+        # session length, adjustable before an adaptive session starts
+        lw = QWidget()
+        lh = QHBoxLayout(lw)
+        lh.setContentsMargins(4, 0, 4, 0)
+        lh.setSpacing(2)
+        self.len_minus, self.len_plus = QToolButton(), QToolButton()
+        self.len_minus.setText("−")
+        self.len_plus.setText("+")
+        self.len_minus.setObjectName("lenBtn")
+        self.len_plus.setObjectName("lenBtn")
+        self.len_label = QLabel()
+        self.len_label.setAlignment(Qt.AlignCenter)
+        self.len_label.setMinimumWidth(56)
+        self.len_label.setStyleSheet("font-weight: bold;")
+        self.len_minus.clicked.connect(lambda: self.change_length(-5))
+        self.len_plus.clicked.connect(lambda: self.change_length(5))
+        for wdg in (self.len_minus, self.len_label, self.len_plus):
+            lh.addWidget(wdg)
+        lw.setToolTip("Session length, including warm-up and cool-down  [ and ] keys")
+        self.len_act = tb.addWidget(lw)
+        self._len_state = None
         act("Step test", self.new_step_test, "Measure your heart-rate response (do this first)")
-        act("Open GPX…", self.open_gpx)
-        act("GPX from URL…", self.gpx_url)
+        gpx = QToolButton()
+        gpx.setText("GPX course ▾")
+        gpx.setPopupMode(QToolButton.InstantPopup)
+        gm = QMenu(gpx)
+        gm.addAction("Open GPX file…", self.open_gpx)
+        gm.addAction("GPX from URL…", self.gpx_url)
+        gpx.setMenu(gm)
+        tb.addWidget(gpx)
         tb.addSeparator()
         self.start_act = act("▶ Start  [Space]", self.toggle)
         act("■ Finish  [Esc]", self.finish)
@@ -627,6 +659,8 @@ class MainWindow(QMainWindow):
                           (Qt.Key_Minus, lambda: self.nudge(-0.5))):
             QShortcut(QKeySequence(key), self, activated=slot)
         QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
+        QShortcut(QKeySequence(Qt.Key_BracketLeft), self, activated=lambda: self.change_length(-5))
+        QShortcut(QKeySequence(Qt.Key_BracketRight), self, activated=lambda: self.change_length(5))
 
     # -- sessions ------------------------------------------------------------
     def _busy(self) -> bool:
@@ -671,6 +705,38 @@ class MainWindow(QMainWindow):
                 self.load_course(step_test(self.s))
                 return
         self.load_course(plan_session(self.profile, self.s, seed=int(time.time())))
+
+    def _length_editable(self) -> bool:
+        e = self.engine
+        return bool(e and e.course.kind == "adaptive" and e.state == SessionEngine.IDLE)
+
+    def change_length(self, delta: int):
+        """Change the session length and replan, before an adaptive session starts."""
+        if not self._length_editable():
+            return
+        s = self.s
+        lo = s.warmup_minutes + s.cooldown_minutes + 10
+        new = max(lo, min(180, s.session_minutes + delta))
+        if new == s.session_minutes:
+            return
+        s.session_minutes = new
+        s.save()
+        self.load_course(plan_session(self.profile, s, seed=int(time.time())))
+
+    def _update_length_control(self):
+        e = self.engine
+        state = (bool(e and e.course.kind == "adaptive"), self._length_editable(),
+                 self.s.session_minutes)
+        if state == self._len_state:
+            return
+        self._len_state = state
+        visible, editable, mins = state
+        self.len_act.setVisible(visible)
+        self.len_label.setText(f"{mins} min")
+        lo = self.s.warmup_minutes + self.s.cooldown_minutes + 10
+        self.len_minus.setEnabled(editable and mins > lo)
+        self.len_plus.setEnabled(editable and mins < 180)
+        self.len_label.setEnabled(editable)
 
     def new_step_test(self):
         if self._confirm_replace():
@@ -753,6 +819,9 @@ class MainWindow(QMainWindow):
         for f in fields(Settings):
             setattr(self.s, f.name, getattr(dlg.s, f.name))
         self.s.save()
+        if (self._length_editable() and (old.session_minutes, old.warmup_minutes, old.cooldown_minutes)
+                != (self.s.session_minutes, self.s.warmup_minutes, self.s.cooldown_minutes)):
+            self.load_course(plan_session(self.profile, self.s, seed=int(time.time())))
         if ((old.use_simulator, old.control_protocol, old.resistance_control)
                 != (self.s.use_simulator, self.s.control_protocol, self.s.resistance_control)):
             self._restart_hub()
@@ -857,6 +926,7 @@ class MainWindow(QMainWindow):
         hr, pw, cad = snap.get("hr"), snap.get("power"), snap.get("cadence")
         v = e.view() if e else {}
         running = e and e.state == SessionEngine.RUNNING
+        self._update_length_control()
 
         # heart rate
         if hr is None:
