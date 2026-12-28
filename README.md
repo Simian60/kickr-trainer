@@ -42,7 +42,7 @@ Notes:
 
 ## First use
 
-1. **Devices…**: put the strap on (it only advertises when worn), spin the
+1. **Devices…**: put the heart rate monitor on (it may only advertise when worn), spin the
    pedals to wake the KICKR, then press *Scan*, pick both and press *Save & reconnect*.
    The status bar shows `trainer: connected (ftms)` or `(wahoo)`.
 2. **Settings…**: enter your weight, bike weight and any changes to the limits.
