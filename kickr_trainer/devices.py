@@ -467,10 +467,10 @@ class TrainerConnection(_Connection):
                         g = value * s.total_mass_kg / s.trainer_assumed_mass_kg
                     ok = await self._ftms(P.ftms_set_simulation(g, 0.0, s.crr, s.cw_kg_m))
                     if not ok and self.last_result == 0x02:    # op code not supported
-                        # trainer refuses slopes: the session switches to target power
+                        # trainer rejects slope commands: the session switches to target power
                         self.tel.capability = "erg"
                         self._set_control_text()
-                        self.tel.message("trainer refused the slope command: "
+                        self.tel.message("trainer rejected the slope command: "
                                          "using target power (ERG) instead")
             else:
                 if kind == "erg":

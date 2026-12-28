@@ -126,7 +126,7 @@ Resistance control* can force a lower level:
 | Mode | Used for | What happens |
 |---|---|---|
 | **slope** (`sim`) | FTMS trainers with simulation, Wahoo KICKRs | the trainer simulates the planned slope |
-| **erg** | FTMS trainers that only take a target power, or that refuse slopes at run time | each slope is turned into the power you'd ride it at, and the trainer holds that |
+| **erg** | FTMS trainers that only take a target power, or that reject slope commands during a ride | each slope is turned into the power you'd ride it at, and the trainer holds that |
 | **manual** | spin bikes and power meters with no control point (Schwinn IC4 / Bowflex C6, Stages or Assioma pedals on a basic trainer, ...) | nothing is sent; the banner tells you to turn the resistance up or down to match the target power |
 
 The heart-rate limit works in every mode: in manual mode it tells you to turn

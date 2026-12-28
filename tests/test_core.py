@@ -183,14 +183,14 @@ class _FakeServices:
 
 
 class _FakeClient:
-    """Pretends to be an FTMS trainer that refuses simulation parameters."""
+    """Pretends to be an FTMS trainer that rejects simulation parameters."""
 
-    def __init__(self, uuids, target_features=0, refuse_sim=False):
+    def __init__(self, uuids, target_features=0, reject_sim=False):
         self.services = _FakeServices(uuids)
         self.is_connected = True
         self.notify = {}
         self.target_features = target_features
-        self.refuse_sim = refuse_sim
+        self.reject_sim = reject_sim
         self.writes = []
 
     async def start_notify(self, u, cb):
@@ -206,7 +206,7 @@ class _FakeClient:
     async def write_gatt_char(self, u, data, response=True):
         self.writes.append((u, bytes(data)))
         if u == P.FTMS_CONTROL_POINT:
-            ok = not (self.refuse_sim and data[0] == 0x11)
+            ok = not (self.reject_sim and data[0] == 0x11)
             self.notify[u](None, bytes([0x80, data[0], 0x01 if ok else 0x02]))
 
 
@@ -231,8 +231,8 @@ def test_trainer_capability_detection():
     # KICKR-like: slopes supported
     hub, _ = _connect(_FakeClient(ftms, 0x600C))
     assert hub.control_mode() == "sim"
-    # advertises slopes but refuses them at run time -> falls back to ERG
-    hub, _ = _connect(_FakeClient(ftms, 0x600C, refuse_sim=True))
+    # advertises slopes but rejects them during a ride -> falls back to ERG
+    hub, _ = _connect(_FakeClient(ftms, 0x600C, reject_sim=True))
     assert hub.control_mode() == "erg"
     # feature bits say power only
     hub, _ = _connect(_FakeClient(ftms, 0x0008))
